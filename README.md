@@ -57,7 +57,24 @@ Get the file for your system from the [latest release](https://github.com/LaneBi
 
 ARM builds for Windows and Linux are there too.
 
-**Sharing a dedicated server?** TailLAN runs headless too: over SSH, as a service, in Docker (`ghcr.io/lanebirmingham/taillan`) or on Kubernetes. See [Running TailLAN on a server](docs/server.md).
+## Share from a headless server
+
+TailLAN runs fully from the command line, so it can share a dedicated game server on a VPS, NAS or Raspberry Pi over SSH. It needs no root and no open ports.
+
+```sh
+curl -fL --create-dirs -o ~/.local/bin/taillan \
+  https://github.com/LaneBirmingham/taillan/releases/latest/download/taillan-linux-amd64   # or -arm64
+chmod +x ~/.local/bin/taillan
+taillan name "My server"           # the name friends see
+taillan host valheim --keep        # prints the invite code; --keep keeps it the same every time
+```
+
+- **Game server on another machine?** Add `--target <its IP>`.
+- **Keep it running after you log out:** use `tmux` or `nohup`, or the [systemd user unit](examples/systemd/taillan@.service). There's also a Docker image (`ghcr.io/lanebirmingham/taillan`) with [Compose](examples/compose-network.yml) and [Kubernetes](examples/kubernetes.yml) examples.
+- **Manage it from another shell:** `taillan status`, `taillan invite`, `taillan lock`, `taillan kick <name>`, `taillan stop`. Every flag can also be set as a `TAILLAN_*` environment variable.
+- **Prefer clicking?** Run `ssh -L 47800:127.0.0.1:47800 my-server`, then `taillan ui --no-open --stay`, and open the link it prints in your own browser.
+
+The full guide is [Running TailLAN on a server](docs/server.md).
 
 ## More
 
