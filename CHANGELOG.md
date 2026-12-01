@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/LaneBirmingham/taillan/compare/v0.2.0...v0.3.0) (2026-12-01)
+
+
+### Features
+
+* cut joining to one click and server setup to two commands ([#10](https://github.com/LaneBirmingham/taillan/issues/10)) ([b24445d](https://github.com/LaneBirmingham/taillan/commit/b24445d83dbf2b2373cb6f64564a5de4137ca142))
+* **invite:** link straight to the downloads in the invite message ([b24445d](https://github.com/LaneBirmingham/taillan/commit/b24445d83dbf2b2373cb6f64564a5de4137ca142))
+
 ## [0.2.0](https://github.com/LaneBirmingham/taillan/compare/v0.1.0...v0.2.0) (2026-11-15)
 
 
