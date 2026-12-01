@@ -28,14 +28,15 @@ The [main README](../README.md) shows how to host and join. This page covers eve
 - **One file for Windows, macOS and Linux.** A single static binary. The UI opens as an app window (Edge, Chrome, Chromium or Brave in app mode, or your default browser).
 - **TCP and UDP.** Most games use UDP. tailcat's own CLI forwards only TCP, so TailLAN forwards UDP flows on top of the tailcat library.
 - **Invite codes carry everything.** The game, its ports and the steps travel inside the code, so friends don't need the game set up in TailLAN.
+- **Joining without pasting.** The invite message tells friends where to get TailLAN. When they copy it and open TailLAN, the invite is already filled in. Games with a kept invite code are remembered under **Play again**, one click away next time.
 - **20 games built in** (below), plus **any game** by port number.
 - **Host controls.** See who joined, whether each friend has a **Direct** or **Relayed** connection and their ping, **Lock room** once everyone's in, and **Remove** someone. **Keep the same invite code** gives a regular game night one code that works every time.
-- **Game server check.** The host screen shows live whether the game is listening, and which program it is.
+- **Game server check.** A game server already running on your computer is listed first when you host, and the host screen shows live whether the game is listening, and which program it is.
 - **Smart local ports.** If a port is busy on a friend's machine, TailLAN shifts it (keeping ranges together) and updates the instructions.
 - **Game helpers** for the last bit of friction. For Minecraft, TailLAN finds your *Open to LAN* port by itself and lists the world in friends' **LAN worlds**.
 - **Port detector** and **network check** under *Tools* (see [Any other game](#any-other-game)).
 - **Terminal mode** for everything: `taillan host`, `taillan join`, `taillan detect`, `taillan doctor`...
-- **Runs headless** on servers, over SSH, as a service, in Docker or on Kubernetes, managed with `taillan status`, `lock`, `kick` and `stop`. See [Running TailLAN on a server](server.md).
+- **Runs headless** on servers, over SSH, as a service (`taillan service install <game>`), in Docker or on Kubernetes, managed with `taillan status`, `lock`, `kick` and `stop`. See [Running TailLAN on a server](server.md).
 
 ## Built-in games
 
@@ -78,9 +79,12 @@ To add a game for everyone (one JSON file, no code), see [Adding a game](adding-
 
 ## Running TailLAN
 
-- **Windows**: a console window shows activity; closing it quits TailLAN. Windows Firewall may ask to allow TailLAN: allow it on private networks for the fastest direct connections (it still works through relays if you don't).
-- **macOS**: the binary isn't notarized, so run `xattr -d com.apple.quarantine <file>` once (or right-click → Open).
-- **Linux**: `chmod +x <file>` and run it.
+- **Windows**: a console window shows activity; closing it quits TailLAN. The app isn't signed, so Windows may say it protected your PC: click **More info**, then **Run anyway**. Windows Firewall may ask to allow TailLAN: allow it on private networks for the fastest direct connections (it still works through relays if you don't).
+- **macOS and Linux**: the [installer](../install.sh) (`curl -fsSL https://raw.githubusercontent.com/LaneBirmingham/taillan/main/install.sh | sh`) downloads the right build, checks it against the release's checksums, puts it in `~/.local/bin` and adds TailLAN to your apps. `TAILLAN_VERSION`, `TAILLAN_INSTALL_DIR` and `TAILLAN_NO_OPEN=1` adjust it. Run it again to update.
+- **By hand, on macOS**: the binary isn't notarized, so run `chmod +x <file>` and `xattr -d com.apple.quarantine <file>` once (or right-click → Open).
+- **By hand, on Linux**: `chmod +x <file>` and run it.
+
+When its window opens, TailLAN looks on the clipboard for a TailLAN invite, so a friend who just copied one doesn't need to paste it. It uses the system's own tool for that (PowerShell, `pbpaste`, `wl-paste`, `xclip` or `xsel`); without one, pasting works as always.
 
 Closing the window keeps a shared game running. Run TailLAN again to bring the window back (only one copy runs at a time). With nothing shared and no window open, it exits on its own after two minutes.
 
@@ -99,11 +103,14 @@ make release        # dist/ for Windows, macOS, Linux (amd64 + arm64)
 
 ```
 taillan                      open the app
-taillan host <game|ports>    share from the terminal: taillan host valheim
+taillan host [game|ports]    share from the terminal: taillan host valheim
                              or by ports:            taillan host "7777/udp, 27015/tcp" --name "My Game"
+                             with no game, it offers the game servers running on this machine
                              flags: --keep, --target <ip|name>, --port <n[,n...]>, --extra <ports>,
                                     --display-name <name>, --invite-file <path>, --print-invite=false
-taillan join <invite>        join from the terminal (or just: taillan TL1-...)
+taillan service install <game>   share a game at every boot (Linux with systemd); also: remove, list
+taillan join [invite]        join from the terminal (or just: taillan TL1-...); with no invite, it
+                             offers the last game you joined with a kept invite
 taillan status [--json]      what's shared or joined right now, and who's connected
 taillan invite [--message]   print the invite code of the game you're sharing
 taillan lock | unlock        stop new friends joining with the invite, or allow them again
@@ -131,7 +138,8 @@ taillan licenses             licenses of TailLAN and its components
 - Only the game's ports are reachable through the tunnel, and only to the address you chose (the host's own machine by default). Nothing else on your computer or network is exposed.
 - On joiners' machines, forwarded ports listen on `127.0.0.1` only. Ports a game marks `lan` (for LAN discovery) listen on all interfaces but accept connections only from the same computer, unless the joiner explicitly allows their LAN.
 - The UI is served on `127.0.0.1` and protected by a per-run secret, Host/Origin checks (against DNS rebinding and cross-site requests) and a strict Content Security Policy. Sessions started in a terminal serve the same API (without the pages) the same way, for `taillan status`, `kick` and `stop`; the secrets sit in the config folder's `run/`, readable only by you.
-- **Keep the same invite code** saves the host key in your config folder (`keys/`). Anyone you've ever sent that code to can rejoin future sessions until you click *Retire invite* in the Games tab.
+- **Keep the same invite code** saves the host key in your config folder (`keys/`). Anyone you've ever sent that code to can rejoin future sessions until you click *Retire invite* in the Games tab. Friends' TailLAN remembers such invites for **Play again**, in `recent.json` in their config folder, readable only by them; *Forget* removes one.
+- **The clipboard check** happens on your own computer: TailLAN's backend reads the clipboard and passes on only a valid invite code, never anything else you copied, and only to its own window.
 - Release binaries are built by GitHub Actions from the tagged source, with signed build provenance you can check: `gh attestation verify <file> --repo LaneBirmingham/taillan`.
 
 Found a vulnerability? See the [security policy](../SECURITY.md).
@@ -152,7 +160,7 @@ tailcat's public relays are free but rate-limited and best-effort. Direct connec
 
 The host runs a `tailcat.Server` that only admits the game's ports and proxies each TCP connection or UDP flow to the game server. Its address (public key, pre-shared key, relay region) goes into the invite with the game's ports and steps: `TL1-` + base64url(DEFLATE(JSON)). Each friend runs a `tailcat.Client` and opens matching local listeners; every local TCP connection or UDP source gets its own stream or flow through the tunnel. A small JSON-lines control channel on a reserved tunnel port (65531) carries names, latency and a clean "host stopped" signal. Connections start through tailcat's DERP relays, and NAT traversal upgrades them to a direct path whenever possible.
 
-Code map: [`internal/session`](../internal/session) (host/join engine), [`internal/profile`](../internal/profile) + [`games/`](../games) (game profiles), [`internal/invite`](../internal/invite), [`internal/helpers`](../internal/helpers), [`internal/portscan`](../internal/portscan), [`internal/doctor`](../internal/doctor), [`internal/ui`](../internal/ui) (local web UI and API), [`internal/control`](../internal/control) (finding and driving running sessions), [`main.go`](../main.go) + [`control_cmds.go`](../control_cmds.go) (CLI), [`Dockerfile`](../Dockerfile) + [`examples/`](../examples) (servers and containers).
+Code map: [`internal/session`](../internal/session) (host/join engine), [`internal/profile`](../internal/profile) + [`games/`](../games) (game profiles), [`internal/invite`](../internal/invite), [`internal/helpers`](../internal/helpers), [`internal/portscan`](../internal/portscan), [`internal/doctor`](../internal/doctor), [`internal/ui`](../internal/ui) (local web UI and API), [`internal/control`](../internal/control) (finding and driving running sessions), [`internal/clip`](../internal/clip) (finding a copied invite), [`main.go`](../main.go) + [`control_cmds.go`](../control_cmds.go) + [`service.go`](../service.go) (CLI), [`install.sh`](../install.sh) (installer for macOS and Linux), [`Dockerfile`](../Dockerfile) + [`examples/`](../examples) (servers and containers).
 
 ## Development
 

@@ -1,6 +1,9 @@
 # Share a game as a background service that starts at boot, without
 # root: one instance per game id.
 #
+# "taillan service install valheim" writes this unit and does the steps
+# below for you. To do it by hand:
+#
 #   mkdir -p ~/.config/systemd/user
 #   cp taillan@.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
