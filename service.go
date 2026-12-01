@@ -115,7 +115,8 @@ Documentation=https://github.com/LaneBirmingham/taillan/blob/main/docs/server.md
 		fmt.Fprintf(&b, "Environment=%s\n", unitQuote("TAILLAN_HOME="+home))
 	}
 	// Each game's flags, as TAILLAN_* variables.
-	fmt.Fprintf(&b, "EnvironmentFile=-%s\n", unitEscape(filepath.Join(confDir, "%i.env"), "%i"))
+	// A unit's paths are Linux paths, whatever system builds this text.
+	fmt.Fprintf(&b, "EnvironmentFile=-%s\n", unitEscape(strings.TrimRight(confDir, "/")+"/%i.env", "%i"))
 	// TailLAN retries until the network is up, so it needs no
 	// network-online ordering.
 	fmt.Fprintf(&b, "ExecStart=%s host %%i --keep\n", execQuote(exe))
