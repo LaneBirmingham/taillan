@@ -5,17 +5,17 @@
 #
 #   docker compose -f compose-sidecar.yml up -d
 #   docker compose -f compose-sidecar.yml exec taillan taillan status
-#   docker compose -f compose-sidecar.yml exec taillan taillan invite
+#   docker compose -f compose-sidecar.yml exec taillan taillan invite --message
 #
 # More setups: docs/server.md.
 services:
   taillan:
     image: ghcr.io/lanebirmingham/taillan:latest
-    command: ["host", "valheim", "--keep"]
     environment:
-      TAILLAN_DISPLAY_NAME: "Lane's server"
+      TAILLAN_GAME: valheim                 # "taillan games" lists them; or ports like "7777/udp"
+      TAILLAN_DISPLAY_NAME: "Lane's server" # the name friends see
     volumes:
-      - taillan:/data
+      - taillan:/data                       # keeps the invite code the same after restarts
     # The game shares this container's network, so to also let players
     # on your LAN connect directly, publish its ports here:
     # ports:

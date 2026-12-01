@@ -38,9 +38,12 @@ spec:
             - { name: minecraft, mountPath: /data }
         - name: taillan
           image: ghcr.io/lanebirmingham/taillan:latest
-          args: ["host", "minecraft-java", "--keep", "--print-invite=false"]
           env:
+            - { name: TAILLAN_GAME, value: "minecraft-java" }
             - { name: TAILLAN_DISPLAY_NAME, value: "Lane's server" }
+            # Keep the invite code out of the pod's log; get it with
+            # "taillan invite" (above).
+            - { name: TAILLAN_PRINT_INVITE, value: "false" }
           volumeMounts:
             - { name: taillan, mountPath: /data }
           securityContext:

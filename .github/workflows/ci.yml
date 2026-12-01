@@ -101,6 +101,8 @@ jobs:
           docker cp tl:/data/invite.txt invite.txt && grep -q '^TL1-' invite.txt
           docker exec tl taillan lock
           docker exec tl taillan status --json | grep -q '"locked": true'
+          # The image keeps the same invite code unless told otherwise.
+          docker exec tl taillan status --json | grep -q '"keepCode": true'
           docker exec tl taillan stop
           [ "$(docker wait tl)" = 0 ]
           logs=$(docker logs tl 2>&1)
