@@ -237,6 +237,9 @@ type State struct {
 	Version  string `json:"version"`
 	Download string `json:"downloadURL,omitempty"`
 	Name     string `json:"name"`
+	// InviteMessage is the ready-to-send text for friends, while a
+	// game is shared.
+	InviteMessage string `json:"inviteMessage,omitempty"`
 	// Session is the raw session status, as the app's window gets it.
 	Session json.RawMessage     `json:"session"`
 	Host    *session.HostStatus `json:"-"`

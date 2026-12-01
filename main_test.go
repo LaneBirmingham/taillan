@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LaneBirmingham/taillan/internal/control"
+	"github.com/LaneBirmingham/taillan/internal/profile"
 	"github.com/LaneBirmingham/taillan/internal/session"
 )
 
@@ -178,11 +179,91 @@ func TestFmtDuration(t *testing.T) {
 	}
 }
 
-func TestInviteMessage(t *testing.T) {
-	m := inviteMessage("Valheim", "TL1-abc", "https://example.com/dl")
-	for _, want := range []string{"Join my Valheim game", "https://example.com/dl", "\nTL1-abc\n", "private"} {
+func TestInviteText(t *testing.T) {
+	host := &session.HostStatus{Game: &profile.Profile{Name: "Valheim"}, Invite: "TL1-abc"}
+	// The running TailLAN's own message is what gets printed...
+	if m := inviteText(&control.State{Host: host, InviteMessage: "its own words"}); m != "its own words" {
+		t.Errorf("message = %q", m)
+	}
+	// ...and an older one, which sends none, still gets a full message.
+	m := inviteText(&control.State{Host: host, Download: "https://example.com/dl"})
+	for _, want := range []string{"Valheim", "https://example.com/dl", "\nTL1-abc\n", "private"} {
 		if !strings.Contains(m, want) {
 			t.Errorf("message lacks %q:\n%s", want, m)
+		}
+	}
+}
+
+func TestServiceUnit(t *testing.T) {
+	u := serviceUnit("/home/lane/.local/bin/taillan", "/home/lane/.config/taillan", "")
+	for _, want := range []string{
+		"ExecStart=/home/lane/.local/bin/taillan host %i --keep\n",
+		"EnvironmentFile=-/home/lane/.config/taillan/%i.env\n",
+		"Restart=on-failure\n",
+		"WantedBy=default.target\n",
+	} {
+		if !strings.Contains(u, want) {
+			t.Errorf("unit lacks %q:\n%s", want, u)
+		}
+	}
+	if strings.Contains(u, "TAILLAN_HOME") {
+		t.Errorf("unit sets TAILLAN_HOME though none was given:\n%s", u)
+	}
+	// Awkward paths stay one word, and don't turn into specifiers or
+	// variables.
+	u = serviceUnit("/opt/my games/100%/tail$lan", "/srv/tail lan", "/srv/tail lan")
+	for _, want := range []string{
+		`ExecStart="/opt/my games/100%%/tail$$lan" host %i --keep` + "\n",
+		"EnvironmentFile=-/srv/tail lan/%i.env\n",
+		`Environment="TAILLAN_HOME=/srv/tail lan"` + "\n",
+	} {
+		if !strings.Contains(u, want) {
+			t.Errorf("unit lacks %q:\n%s", want, u)
+		}
+	}
+}
+
+func TestServiceEnv(t *testing.T) {
+	env, err := serviceEnv(map[string]string{
+		"target":       "192.168.1.20",
+		"display-name": `Lane's "big" server`,
+		"port":         "7777,8888",
+		"print-invite": "false",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"TAILLAN_TARGET=192.168.1.20\n",
+		`TAILLAN_DISPLAY_NAME="Lane's \"big\" server"` + "\n",
+		"TAILLAN_PORT=7777,8888\n",
+		"TAILLAN_PRINT_INVITE=false\n",
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("env file lacks %q:\n%s", want, env)
+		}
+	}
+	if _, err := serviceEnv(map[string]string{"display-name": "two\nlines"}); err == nil {
+		t.Error("a value with a line break was accepted")
+	}
+}
+
+func TestServiceGame(t *testing.T) {
+	t.Setenv("TAILLAN_HOME", t.TempDir())
+	store, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := serviceGame(store, "valheim"); err != nil || p.ID != "valheim" {
+		t.Errorf("valheim: %v, %v", p, err)
+	}
+	if p, err := serviceGame(store, "Factorio"); err != nil || p.ID != "factorio" {
+		t.Errorf("by name: %v, %v", p, err)
+	}
+	// A service is named after a saved game's id.
+	for _, bad := range []string{"7777/udp", "minecraft", "no-such-game"} {
+		if p, err := serviceGame(store, bad); err == nil {
+			t.Errorf("%q: got %s, want an error", bad, p.ID)
 		}
 	}
 }

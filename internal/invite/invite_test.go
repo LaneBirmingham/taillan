@@ -63,3 +63,43 @@ func TestDecodeErrors(t *testing.T) {
 		t.Error("reserved port accepted")
 	}
 }
+
+func TestKeepFlag(t *testing.T) {
+	p := &profile.Profile{ID: "factorio", Name: "Factorio", Source: "builtin", Ports: []profile.Port{{Port: 34197, Proto: "udp"}}}
+	inv := New(fakeAddr, "Lane", p)
+	plain, _ := inv.Encode()
+	inv.Keep = true
+	kept, _ := inv.Encode()
+	if got, err := Decode(plain); err != nil || got.Keep {
+		t.Errorf("plain invite: keep %v, err %v", got != nil && got.Keep, err)
+	}
+	if got, err := Decode(kept); err != nil || !got.Keep {
+		t.Errorf("kept invite: keep %v, err %v", got != nil && got.Keep, err)
+	}
+}
+
+func TestMessage(t *testing.T) {
+	const code = "TL1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	m := Message("Valheim", code, "https://github.com/LaneBirmingham/taillan/releases/latest")
+	for _, want := range []string{
+		"Valheim",
+		"Windows: https://github.com/LaneBirmingham/taillan/releases/latest/download/taillan-windows-amd64.exe",
+		"Mac or Linux: https://github.com/LaneBirmingham/taillan#download",
+		"\n" + code + "\n",
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("message lacks %q:\n%s", want, m)
+		}
+	}
+	// The whole message can be pasted (or copied) as the invite.
+	if got, ok := Find(m); !ok || got != code {
+		t.Errorf("Find in message = %q, %v", got, ok)
+	}
+	// Any other link is passed on as it is; none means no link.
+	if m := Message("Valheim", code, "https://example.com/get"); !strings.Contains(m, "https://example.com/get") || strings.Contains(m, "Windows:") {
+		t.Errorf("custom link:\n%s", m)
+	}
+	if m := Message("Valheim", code, ""); strings.Contains(m, "http") {
+		t.Errorf("no link expected:\n%s", m)
+	}
+}

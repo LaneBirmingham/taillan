@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -51,8 +52,10 @@ const usage = `TailLAN: play multiplayer games with friends, no port forwarding 
 Usage:
   taillan                      open the app (same as "taillan ui")
   taillan ui [--no-open]       run the app; --no-open just prints its URL
-  taillan host <game|ports>    share a game from the terminal (servers, SSH, containers too)
-  taillan join <invite>        join a friend's game from the terminal
+  taillan host [game|ports]    share a game from the terminal (servers, SSH, containers too);
+                               with no game, it offers the servers running on this machine
+  taillan join [invite]        join a friend's game from the terminal
+  taillan service install <game>   share a game at every boot (Linux; also: remove, list)
 
 While sharing or joining (from the app, a terminal, a service or a container):
   taillan status [--json]      what's running: the game, the room, friends, the connection
@@ -85,6 +88,7 @@ Examples:
   taillan host valheim --keep --display-name "Lane's server"
   taillan host "7777/udp, 27015/tcp" --name "My Game"
   taillan host minecraft-java --target mc-server --port 25566
+  taillan service install valheim
   taillan join TL1-...
 
 Servers and containers: https://github.com/LaneBirmingham/taillan/blob/main/docs/server.md
@@ -134,6 +138,8 @@ func main() {
 		err = runName(args)
 	case "retire":
 		err = runRetire(args)
+	case "service":
+		err = runService(args)
 	case "doctor":
 		err = runDoctor()
 	case "helpers":
@@ -289,25 +295,34 @@ func runUI(args []string) error {
 
 // --- host ---
 
+// hostOpts are the flags of "taillan host", which "taillan service
+// install" takes too.
+type hostOpts struct {
+	name, extra, target, port, display, inviteFile *string
+	keep, printInvite                              *bool
+}
+
+func hostFlags(fs *flag.FlagSet) *hostOpts {
+	return &hostOpts{
+		name:        fs.String("name", "", "game name, when sharing by port numbers"),
+		extra:       fs.String("extra", "", "extra ports to share too, e.g. \"64738/both\""),
+		target:      fs.String("target", "127.0.0.1", "where the game server runs: this machine, another device's IP, or a host name\n(such as a container's service name)"),
+		port:        fs.String("port", "", "where the game listens, if not on its usual port: \"7777\", or one per port group: \"7777,8888\""),
+		keep:        fs.Bool("keep", false, "keep the same invite code for next time (the key is saved in your config folder)"),
+		display:     fs.String("display-name", "", "the name friends see (default: your saved name, see \"taillan name\")"),
+		inviteFile:  fs.String("invite-file", "", "write the invite code to this file while sharing (removed when sharing stops)"),
+		printInvite: fs.Bool("print-invite", true, "print the invite code; set to false if others can read your logs,\nand get it with \"taillan invite\" or --invite-file"),
+	}
+}
+
 func runHost(args []string) error {
 	fs := flag.NewFlagSet("host", flag.ExitOnError)
-	name := fs.String("name", "", "game name, when sharing by port numbers")
-	extra := fs.String("extra", "", "extra ports to share too, e.g. \"64738/both\"")
-	target := fs.String("target", "127.0.0.1", "where the game server runs: this machine, another device's IP, or a host name\n(such as a container's service name)")
-	port := fs.String("port", "", "where the game listens, if not on its usual port: \"7777\", or one per port group: \"7777,8888\"")
-	keep := fs.Bool("keep", false, "keep the same invite code for next time (the key is saved in your config folder)")
-	display := fs.String("display-name", "", "the name friends see (default: your saved name, see \"taillan name\")")
-	inviteFile := fs.String("invite-file", "", "write the invite code to this file while sharing (removed when sharing stops)")
-	printInvite := fs.Bool("print-invite", true, "print the invite code; set to false if others can read your logs,\nand get it with \"taillan invite\" or --invite-file")
-	fs.Usage = commandUsage(fs, "host <game-id | ports>", "Shares a game until Ctrl+C, SIGTERM or \"taillan stop\". The game can also be set\nwith TAILLAN_GAME.", true)
+	o := hostFlags(fs)
+	name, extra, target, port, keep, display, inviteFile, printInvite := o.name, o.extra, o.target, o.port, o.keep, o.display, o.inviteFile, o.printInvite
+	fs.Usage = commandUsage(fs, "host [game-id | ports]", "Shares a game until Ctrl+C, SIGTERM or \"taillan stop\". With no game, it offers\nthe game servers already running on this machine. The game can also be set with\nTAILLAN_GAME. To share at every boot: taillan service install <game>.", true)
 	pos, err := parseArgs(fs, args, true)
 	if err != nil {
 		return err
-	}
-	game := envArg(pos, "TAILLAN_GAME")
-	if game == "" {
-		fs.Usage()
-		return errors.New("which game? Run \"taillan games\" to list them, or give ports like \"7777/udp\"")
 	}
 	store, err := openStore()
 	if err != nil {
@@ -323,6 +338,15 @@ func runHost(args []string) error {
 	log := session.NewLogBuffer(func(s string) { fmt.Println(s) })
 	app := ui.NewApp(store, log, settings)
 	app.Headless = true
+	game := envArg(pos, "TAILLAN_GAME")
+	if game == "" {
+		if game, err = chooseRunning(app); err != nil {
+			if game == "" {
+				fs.Usage()
+			}
+			return err
+		}
+	}
 	p, err := hostProfile(app, store, game, *name, *extra)
 	if err != nil {
 		return err
@@ -370,12 +394,18 @@ func runHost(args []string) error {
 	}
 	if *printInvite {
 		fmt.Printf("\nSend this invite code to your friends (it's the key to your game; share it privately):\n\n  %s\n\n", h.Invite())
-		fmt.Println("They paste it into TailLAN's Join screen, or run: taillan join <code>")
+		fmt.Println("They open TailLAN and paste it, or run: taillan join <code>")
+		fmt.Println("For a message to send them, with where to get TailLAN: taillan invite --message")
 	} else {
 		fmt.Println("\nSharing. Get the invite code with \"taillan invite\" and send it to your friends privately.")
 	}
 	if *inviteFile != "" {
 		fmt.Println("Invite code saved to", *inviteFile)
+	}
+	if *keep {
+		fmt.Println("This code stays the same every time you share this game, so friends only need it once.")
+	} else {
+		fmt.Println("This code stops working when you stop sharing. Add --keep for one that works every time.")
 	}
 	fmt.Println("From another terminal: taillan status, taillan lock, taillan kick <name>, taillan stop.")
 	fmt.Println("Press Ctrl+C to stop sharing.")
@@ -456,6 +486,49 @@ func earlier(a, b control.Instance) bool {
 		return a.Started.Before(b.Started)
 	}
 	return a.PID < b.PID
+}
+
+// chooseRunning picks the game to share when none was given, from the
+// game servers already running on this machine: with a terminal it
+// asks, otherwise it only says what it found. An error with a game
+// name means one was found but not chosen.
+func chooseRunning(app *ui.App) (string, error) {
+	found, _ := app.RunningGames(context.Background())
+	if len(found) == 0 {
+		return "", errors.New(`which game? No known game server is running on this machine yet. Run "taillan games" to list them, or give ports like "7777/udp"`)
+	}
+	describe := func(g ui.RunningGame) string {
+		if g.Process != "" {
+			return fmt.Sprintf("%s (%s, %s)", g.Name, g.Ports, g.Process)
+		}
+		return fmt.Sprintf("%s (%s)", g.Name, g.Ports)
+	}
+	if !interactive() {
+		return found[0].ID, fmt.Errorf("which game? %s seems to be running here; to share it: taillan host %s", found[0].Name, found[0].ID)
+	}
+	in := bufio.NewReader(os.Stdin)
+	if len(found) == 1 {
+		fmt.Printf("Found a game server running here: %s\nShare it? [Y/n] ", describe(found[0]))
+		line, _ := in.ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "" && !strings.HasPrefix(a, "y") {
+			return found[0].ID, errors.New(`not sharing. Say which game with "taillan host <game>"`)
+		}
+		return found[0].ID, nil
+	}
+	fmt.Println("Found game servers running here:")
+	for i, g := range found {
+		fmt.Printf("  %d. %s\n", i+1, describe(g))
+	}
+	fmt.Print("Which one do you want to share? [1] ")
+	line, _ := in.ReadString('\n')
+	n := 1
+	if a := strings.TrimSpace(line); a != "" {
+		var err error
+		if n, err = strconv.Atoi(a); err != nil || n < 1 || n > len(found) {
+			return found[0].ID, fmt.Errorf("%q isn't one of the choices", a)
+		}
+	}
+	return found[n-1].ID, nil
 }
 
 // hostProfile finds the game to share: a game id, a search that finds
@@ -571,9 +644,17 @@ func runJoin(args []string) error {
 		if !interactive() {
 			return errors.New("no invite code: give it as an argument (taillan join TL1-...) or in TAILLAN_INVITE")
 		}
-		fmt.Print("Paste the invite code: ")
+		// A game joined before with a kept invite is one Enter away.
+		recent := config.LoadRecent()
+		if len(recent) > 0 {
+			fmt.Printf("Paste the invite code, or press Enter to rejoin %s's %s: ", hostOr(recent[0].HostName), recent[0].GameName)
+		} else {
+			fmt.Print("Paste the invite code: ")
+		}
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		code = strings.TrimSpace(line)
+		if code = strings.TrimSpace(line); code == "" && len(recent) > 0 {
+			code = recent[0].Code
+		}
 	}
 	inv, err := invite.Decode(code)
 	if err != nil {

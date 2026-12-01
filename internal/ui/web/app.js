@@ -76,11 +76,51 @@ const S = {
   doctorBusy: false,
   logs: [],
   gameQuery: "",
+  recent: [],            // games joined before with a kept invite
+  running: [],           // games whose server is running on this computer
+  fromClipboard: false,  // the code in the box came from the clipboard
+  clipSeen: new Set(),   // codes already offered, so clearing one sticks
 };
 const session = () => S.state && S.state.session;
 const live = () => { const s = session(); return s && (s.role === "host" || (s.role === "join" && s.phase !== "ended")); };
 
 async function loadGames() { S.games = await get("/api/games"); }
+async function loadRecent() {
+  try { S.recent = (await get("/api/recent")) || []; } catch { S.recent = []; }
+}
+
+// The Play screen as it first appears: nothing shared, joined or being
+// set up, and nothing typed.
+const atStart = () => S.view === "play" && !session() && !S.hostPick && !S.code.trim();
+
+// Spot an invite the player just copied, so joining needs no pasting.
+// The backend only ever answers with a valid invite code.
+let clipAt = 0;
+async function checkClipboard() {
+  if (!atStart() || Date.now() - clipAt < 1500) return;
+  clipAt = Date.now();
+  let r;
+  try { r = await get("/api/clipboard"); } catch { return; }
+  if (!r || !r.code || S.clipSeen.has(r.code) || !atStart()) return;
+  S.clipSeen.add(r.code);
+  // A game that's already under "Play again" needs no second offer.
+  if (S.recent.some((x) => x.code === r.code)) return;
+  S.code = r.code;
+  S.fromClipboard = true;
+  const ta = document.getElementById("code");
+  if (ta) ta.value = r.code;
+  inspect();
+}
+
+// Find the game servers already running here, to put them first.
+let runningAt = 0, refillGames = null;
+async function loadRunning() {
+  if (Date.now() - runningAt < 4000) return;
+  runningAt = Date.now();
+  try { S.running = (await get("/api/games/running")) || []; } catch { S.running = []; }
+  if (refillGames && S.view === "play" && !session() && !S.hostPick) refillGames();
+}
+window.addEventListener("focus", () => { checkClipboard(); if (atStart()) loadRunning(); });
 
 // ---------- events ----------
 let lastKey = "";
@@ -93,7 +133,12 @@ function connect() {
     // Re-render everything only when the kind of screen changes, so
     // typing in a form isn't interrupted every second.
     const key = [S.view, s ? s.role + ":" + (s.phase || "") : "none"].join("|");
-    if (key !== lastKey) { lastKey = key; render(); }
+    if (key !== lastKey) {
+      const ended = lastKey && !s;
+      lastKey = key;
+      render();
+      if (ended) loadRecent().then(() => { if (atStart()) render(); });
+    }
     else refresh();
     renderWho();
   });
@@ -169,10 +214,40 @@ function viewPlay() {
   const s = session();
   if (s) return viewSession();
   if (S.hostPick) return viewHostSetup();
+  loadRunning();
   return h("div", {},
     h("h1", {}, "Play with friends"),
-    h("p", { class: "sub" }, "One person hosts and sends an invite code. Everyone else pastes it. That's it: no accounts, no router settings."),
+    h("p", { class: "sub" }, "One person hosts and sends an invite. Everyone else copies it and clicks Join. That's it: no accounts, no router settings."),
     h("div", { class: "grid2" }, cardJoin(), cardHost()));
+}
+
+async function joinGame(code, allowLAN) {
+  await post("/api/join", { code, allowLAN: !!allowLAN });
+  S.clipSeen.add(code.trim());
+  S.code = ""; S.preview = null; S.fromClipboard = false;
+}
+
+function ago(when) {
+  const days = Math.floor((Date.now() - new Date(when).getTime()) / 86400000);
+  if (!(days >= 1)) return "today";
+  if (days === 1) return "yesterday";
+  return days < 60 ? days + " days ago" : "a while ago";
+}
+
+// Games joined before with an invite that stays the same: one click.
+function recentList() {
+  if (!S.recent.length) return null;
+  return h("div", { class: "recent" },
+    h("div", { class: "recent-title" }, "Play again"),
+    S.recent.map((r) => h("div", { class: "recent-row" },
+      h("div", { class: "recent-what" },
+        h("b", {}, r.gameName),
+        h("div", { class: "small muted" }, "hosted by " + (r.hostName || "a friend") + " · last played " + ago(r.last))),
+      h("button", { class: "btn primary small", onclick: (e) => busy(e.currentTarget, () => joinGame(r.code)) }, "Join"),
+      h("button", { class: "linkbtn small", title: "Remove from this list", onclick: async () => {
+        try { await post("/api/recent/forget", { addr: r.addr }); await loadRecent(); render(); }
+        catch (e) { toast(e.message, true); }
+      } }, "Forget"))));
 }
 
 function cardJoin() {
@@ -183,18 +258,37 @@ function cardJoin() {
   let timer;
   ta.addEventListener("input", () => {
     S.code = ta.value;
+    S.fromClipboard = false;
     clearTimeout(timer);
     timer = setTimeout(inspect, 250);
   });
+  // Enter joins, once the invite checks out.
+  ta.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    const btn = document.getElementById("joinbtn");
+    if (btn) { e.preventDefault(); btn.click(); }
+  });
   const pasteBtn = h("button", { class: "btn small", onclick: async () => {
-    try { ta.value = S.code = await navigator.clipboard.readText(); inspect(); }
+    try { ta.value = S.code = await navigator.clipboard.readText(); S.fromClipboard = false; inspect(); }
     catch { toast("Press Ctrl+V (Cmd+V on Mac) in the box to paste", true); ta.focus(); }
   } }, "Paste");
   return h("section", { class: "card big" },
     h("h2", {}, "Join a game"),
-    h("p", { class: "lead" }, "Got an invite from a friend? Paste it here."),
-    h("div", { class: "stack" }, ta, h("div", { class: "row" }, pasteBtn, h("span", { class: "spacer" })), h("div", { id: "preview" }, previewBox())));
+    h("p", { class: "lead" }, "Got an invite from a friend? Copy it, or paste it here."),
+    h("div", { class: "stack" }, recentList(), ta, h("div", { class: "row" }, pasteBtn, h("span", { class: "spacer" })), h("div", { id: "preview" }, previewBox())));
 }
+
+// Ctrl+V anywhere on the Play screen lands in the invite box.
+document.addEventListener("paste", (e) => {
+  const ta = document.getElementById("code");
+  if (!ta || e.target.closest("input, textarea")) return;
+  const text = e.clipboardData && e.clipboardData.getData("text");
+  if (!text) return;
+  e.preventDefault();
+  ta.value = S.code = text;
+  S.fromClipboard = false;
+  inspect();
+});
 
 async function inspect() {
   S.preview = null; S.previewErr = "";
@@ -209,21 +303,18 @@ async function inspect() {
 function previewBox() {
   if (S.previewErr) return h("div", { class: "note bad" }, S.previewErr);
   const p = S.preview;
-  if (!p) return h("div", { class: "muted small" }, "Your friend gets the code by clicking Host a game in TailLAN.");
+  if (!p) return h("div", { class: "muted small" }, "Copy the message your friend sent before opening TailLAN, and the invite shows up here by itself.");
   const lan = h("input", { type: "checkbox", id: "allowlan" });
   const needsLAN = p.game.ports.some((x) => x.lan);
   return h("div", { class: "stack" },
     h("div", { class: "note ok" },
       h("b", {}, (p.hostName || "Your friend") + " is hosting " + p.game.name),
-      h("div", { class: "small" }, "Ports: " + p.portSummary)),
+      h("div", { class: "small" }, S.fromClipboard ? "Found the invite you copied." : "Ports: " + p.portSummary)),
     p.busy && p.busy.length ? h("div", { class: "note warn" },
       "Port " + p.busy.join(", ") + " is already in use on this computer and this game needs exactly that port. Close the program using it (is the game's own server running here?) before joining.") : null,
     needsLAN ? h("label", { class: "check small muted" }, lan,
       h("span", {}, "Also let other devices on my home network use this (e.g. a second PC). Leave off unless you need it.")) : null,
-    h("button", { class: "btn primary big", onclick: (e) => busy(e.currentTarget, async () => {
-      await post("/api/join", { code: S.code, allowLAN: lan.checked });
-      S.code = ""; S.preview = null;
-    }) }, "Join game"));
+    h("button", { class: "btn primary big", id: "joinbtn", onclick: (e) => busy(e.currentTarget, () => joinGame(S.code, lan.checked)) }, "Join game"));
 }
 
 function cardHost() {
@@ -233,8 +324,12 @@ function cardHost() {
     const query = q.value.trim().toLowerCase();
     S.gameQuery = q.value;
     const match = (g) => !query || [g.id, g.name, ...(g.aliases || []), ...(g.tags || [])].some((x) => x.toLowerCase().includes(query));
-    const tiles = S.games.filter(match).map((g) => h("button", { class: "game-tile", onclick: () => pickHost(g) },
-      h("span", { class: "t" }, g.name), h("span", { class: "p" }, g.portSummary)));
+    const up = new Map(S.running.map((r) => [r.id, r]));
+    const found = S.games.filter(match);
+    const games = found.filter((g) => up.has(g.id)).concat(found.filter((g) => !up.has(g.id)));
+    const tiles = games.map((g) => h("button", { class: "game-tile" + (up.has(g.id) ? " running" : ""), onclick: () => pickHost(g) },
+      h("span", { class: "t" }, g.name), h("span", { class: "p" }, g.portSummary),
+      up.has(g.id) ? h("span", { class: "badge ok", title: up.get(g.id).process ? "Process: " + up.get(g.id).process : null }, h("span", { class: "dot" }), "Running on this computer") : null));
     tiles.push(h("button", { class: "game-tile custom", onclick: () => pickHost({ custom: true, name: q.value.trim() }) },
       h("span", { class: "t" }, "Another game (any ports)"),
       h("span", { class: "p muted" }, "Type its ports, or detect them")));
@@ -242,6 +337,7 @@ function cardHost() {
   };
   q.addEventListener("input", fill);
   fill();
+  refillGames = fill;
   return h("section", { class: "card big" },
     h("h2", {}, "Host a game"),
     h("p", { class: "lead" }, "Pick the game you're running. Friends join through you."),
@@ -348,17 +444,10 @@ function pathBadge(p, ms) {
   return h("span", { class: "badge warn", title: "Your connection is relayed through " + p.via + ". It works, but adds lag. See Tools → Network check." }, h("span", { class: "dot" }), "Relayed (" + p.via + ")" + t);
 }
 
+// The message for friends is written by the backend, so the app and
+// "taillan invite --message" send the same one.
 function shareMessage(s) {
-  const dl = S.state.downloadURL;
-  return [
-    `Join my ${s.game.name} game with TailLAN!`,
-    dl ? `1. Get TailLAN (free, one small app): ${dl}` : "1. Open TailLAN (free, one small app).",
-    "2. Click Join a game and paste this code:",
-    "",
-    s.invite,
-    "",
-    "(Keep this code private: anyone with it can join.)",
-  ].join("\n");
+  return S.state.inviteMessage || s.invite;
 }
 
 function viewHosting(s) {
@@ -386,8 +475,8 @@ function viewHosting(s) {
         h("div", { class: "row" },
           h("button", { class: "btn primary", onclick: () => copy(shareMessage(s), "Invite message") }, "Copy invite message"),
           h("button", { class: "btn", onclick: () => copy(s.invite, "Code") }, "Copy code only")),
-        h("p", { class: "small muted", style: "margin:0" }, "Share it privately (DM, group chat). It's the only key to your game. ",
-          s.keepCode ? "This code stays the same next time." : "It stops working when you stop sharing.")),
+        h("p", { class: "small muted", style: "margin:0" }, "The message tells friends where to get TailLAN and what to click. Share it privately (DM, group chat): it's the only key to your game. ",
+          s.keepCode ? "This code stays the same next time, and friends' TailLAN remembers it." : "It stops working when you stop sharing.")),
       h("section", { class: "card stack" },
         h("h2", {}, "2. Start your game"),
         anyDown ? h("div", { class: "note warn" }, "Your game isn't listening yet. Start its server or open your world/lobby; this updates by itself.") : null,
@@ -704,13 +793,15 @@ function viewHelp() {
     h("p", { class: "sub" }, "TailLAN makes your friend's game server feel like it's running on your own computer."),
     h("section", { class: "card" }, h("div", { class: "how" },
       h("div", {}, h("div", { class: "n" }, "1"), h("b", {}, "The host shares"), h("p", { class: "muted small" }, "TailLAN opens an encrypted tunnel (tailcat, built on Tailscale's WireGuard tech) and gives you an invite code. Nothing on your router changes.")),
-      h("div", {}, h("div", { class: "n" }, "2"), h("b", {}, "Friends paste the code"), h("p", { class: "muted small" }, "Their TailLAN connects to yours, directly peer-to-peer when possible, through a relay when not, and opens the game's ports on their computer.")),
+      h("div", {}, h("div", { class: "n" }, "2"), h("b", {}, "Friends copy the invite"), h("p", { class: "muted small" }, "Their TailLAN connects to yours, directly peer-to-peer when possible, through a relay when not, and opens the game's ports on their computer.")),
       h("div", {}, h("div", { class: "n" }, "3"), h("b", {}, "Everyone connects to 127.0.0.1"), h("p", { class: "muted small" }, "In the game, friends connect to their own computer. TailLAN carries the traffic to the host.")))),
     h("section", { class: "card" },
       h("h2", {}, "Questions"),
       h("dl", { class: "faq" },
         h("dt", {}, "Do my friends need TailLAN?"),
-        h("dd", {}, "Yes, everyone runs it (it's one small app, no install or account). Just the host needs the game server running."),
+        h("dd", {}, "Yes, everyone runs it (it's one small app, no install or account). Just the host needs the game server running. Send them the invite message: it says where to get TailLAN. When they copy it and open TailLAN, the invite is already there."),
+        h("dt", {}, "How did TailLAN know about my invite?"),
+        h("dd", {}, "When its window opens, TailLAN checks whether you just copied a TailLAN invite, so you don't have to paste it. It looks for an invite code only; nothing else you copied is read into the app, and nothing leaves your computer."),
         h("dt", {}, "Is it safe?"),
         h("dd", {}, "Traffic is end-to-end encrypted with WireGuard. Only the ports of the game you picked are reachable, nothing else on your computer or network. The invite code is the key: share it privately, and use Lock room once everyone's in. Codes stop working when you stop sharing (unless you chose to keep one)."),
         h("dt", {}, "My game isn't in the list."),
@@ -737,7 +828,7 @@ function viewHelp() {
 (async () => {
   try {
     S.state = await get("/api/state");
-    await loadGames();
+    await Promise.all([loadGames(), loadRecent()]);
   } catch (e) {
     main.replaceChildren(h("div", { class: "note bad" }, e.message));
     return;
@@ -746,4 +837,5 @@ function viewHelp() {
   const v = location.hash.slice(1);
   if (["play", "games", "tools", "help"].includes(v)) go(v); else render();
   connect();
+  checkClipboard();
 })();

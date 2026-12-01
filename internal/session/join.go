@@ -73,6 +73,9 @@ type JoinConfig struct {
 	AllowLAN bool
 	Verbose  bool
 	Log      *LogBuffer
+	// OnConnected, if set, is called once, the first time the host is
+	// reached.
+	OnConnected func()
 }
 
 // Join is a running session connected (or connecting) to a host.
@@ -142,6 +145,14 @@ func hostLabel(name string) string {
 		return "your friend"
 	}
 	return name
+}
+
+// capitalize starts a sentence with s ("your friend" → "Your friend").
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // openPorts binds every local listener, shifting a port group to free
@@ -317,6 +328,11 @@ func (j *Join) connectLoop() {
 			return
 		}
 		msg := fmt.Sprintf("Can't reach %s yet. Check they're still sharing (invites stop working when the host stops). Retrying...", host)
+		if j.cfg.Invite.Keep {
+			// A kept invite outlives the session, so the usual reason
+			// is that the host hasn't started yet.
+			msg = fmt.Sprintf("%s isn't sharing right now. Leave this open: it connects as soon as they start.", capitalize(host))
+		}
 		if strings.Contains(err.Error(), "DERP") || strings.Contains(err.Error(), "dial") {
 			msg = "Can't reach the relay server. Check your internet connection. Retrying..."
 		}
@@ -332,6 +348,9 @@ func (j *Join) connectLoop() {
 	j.everUp = true
 	j.mu.Unlock()
 	j.setPhase("connected", fmt.Sprintf("Connected to %s", host))
+	if j.cfg.OnConnected != nil {
+		j.cfg.OnConnected()
+	}
 	for _, t := range j.tcp {
 		go t.serve()
 	}
