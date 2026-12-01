@@ -4,11 +4,12 @@
 # arguments. See docs/server.md for compose, Kubernetes and more.
 #
 #   docker build -t taillan .
-#   docker run --rm --network container:<game-server> -v taillan:/data taillan host valheim --keep
+#   docker run --rm --network container:<game-server> -v taillan:/data -e TAILLAN_GAME=valheim taillan
 #
 # Everything TailLAN keeps (the name friends see, kept invite keys,
-# the API records "taillan status" reads) lives in /data. Mount a volume
-# there to keep the same invite code across restarts.
+# the API records "taillan status" reads) lives in /data. The image
+# keeps the same invite code by default (TAILLAN_KEEP=1): mount a
+# volume there so it survives the container being recreated.
 
 # Build on the build machine's own architecture and cross-compile:
 # TailLAN is pure Go, so no emulation is needed for other platforms.
@@ -39,7 +40,11 @@ COPY --from=build /out/taillan /usr/local/bin/taillan
 # A fresh named volume copies this directory's owner, so the non-root
 # user can write to it.
 COPY --from=build --chown=65532:65532 /out/data /data
-ENV TAILLAN_HOME=/data
+# A container is recreated often, and friends shouldn't need a new code
+# each time: keep the same invite code (its key lives in /data) unless
+# told otherwise with TAILLAN_KEEP=0.
+ENV TAILLAN_HOME=/data \
+    TAILLAN_KEEP=1
 VOLUME /data
 USER 65532:65532
 # Healthy while a game is being shared (or joined and connected).

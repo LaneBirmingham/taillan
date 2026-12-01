@@ -18,6 +18,7 @@ import (
 
 	"github.com/LaneBirmingham/taillan/internal/config"
 	"github.com/LaneBirmingham/taillan/internal/control"
+	"github.com/LaneBirmingham/taillan/internal/invite"
 	"github.com/LaneBirmingham/taillan/internal/profile"
 	"github.com/LaneBirmingham/taillan/internal/session"
 )
@@ -357,26 +358,18 @@ func runInvite(args []string) error {
 		fmt.Println(h.Invite)
 		return nil
 	}
-	fmt.Println(inviteMessage(h.Game.Name, h.Invite, r.State.Download))
+	fmt.Println(inviteText(r.State))
 	return nil
 }
 
-// inviteMessage is the text friends get, as the app's "Copy invite
-// message" button makes it.
-func inviteMessage(game, code, download string) string {
-	get := "1. Open TailLAN (free, one small app)."
-	if download != "" {
-		get = "1. Get TailLAN (free, one small app): " + download
+// inviteText is the ready-to-send message for the game st shares, as
+// the app's "Copy invite message" button makes it.
+func inviteText(st *control.State) string {
+	if st.InviteMessage != "" {
+		return st.InviteMessage
 	}
-	return strings.Join([]string{
-		"Join my " + game + " game with TailLAN!",
-		get,
-		"2. Click Join a game and paste this code:",
-		"",
-		code,
-		"",
-		"(Keep this code private: anyone with it can join.)",
-	}, "\n")
+	// A TailLAN from before it sent the message itself.
+	return invite.Message(st.Host.Game.Name, st.Host.Invite, st.Download)
 }
 
 // --- lock / unlock / kick ---

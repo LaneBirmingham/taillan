@@ -223,7 +223,9 @@ func StartHost(ctx context.Context, cfg HostConfig) (*Host, error) {
 			logf("The relay server your saved invite used is gone, so the invite code changed. Send your friends the new one.")
 		}
 	}
-	code, err := invite.New(string(h.addr), cfg.HostName, p).Encode()
+	inv := invite.New(string(h.addr), cfg.HostName, p)
+	inv.Keep = cfg.KeepCode
+	code, err := inv.Encode()
 	if err != nil {
 		srv.Close()
 		return nil, err

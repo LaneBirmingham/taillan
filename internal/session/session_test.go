@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestHostJoinEndToEnd(t *testing.T) {
 	log := NewLogBuffer(func(s string) { t.Log(s) })
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	h, err := StartHost(ctx, HostConfig{Profile: game, HostName: "Hosty", Log: log})
+	h, err := StartHost(ctx, HostConfig{Profile: game, HostName: "Hosty", KeepCode: true, Log: log})
 	if err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
@@ -147,11 +148,18 @@ func TestHostJoinEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
+	// A kept invite says so, which is how friends' TailLAN knows it's
+	// worth remembering.
+	if !inv.Keep {
+		t.Error("the invite of a kept code isn't marked as kept")
+	}
 	jp, err := JoinProfile(inv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := StartJoin(JoinConfig{Invite: inv, Profile: jp, Name: "Joiny", Key: key.NewNode(), Log: log})
+	var connected atomic.Int32
+	j, err := StartJoin(JoinConfig{Invite: inv, Profile: jp, Name: "Joiny", Key: key.NewNode(), Log: log,
+		OnConnected: func() { connected.Add(1) }})
 	if err != nil {
 		t.Fatalf("StartJoin: %v", err)
 	}
@@ -167,6 +175,7 @@ func TestHostJoinEndToEnd(t *testing.T) {
 		t.Errorf("steps don't mention the remapped port: %q", st.Steps)
 	}
 	waitFor(t, ctx, "joiner connected", func() bool { return j.Status().Phase == "connected" })
+	waitFor(t, ctx, "OnConnected called", func() bool { return connected.Load() == 1 })
 
 	local := "127.0.0.1:" + strconv.Itoa(int(j.groupLocal[0]))
 	c, err := net.DialTimeout("tcp", local, 5*time.Second)

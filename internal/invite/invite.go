@@ -35,6 +35,10 @@ type Invite struct {
 	Steps    []string `json:"s,omitempty"` // join steps (omitted for built-in games)
 	Helpers  []string `json:"x,omitempty"`
 	Notes    string   `json:"o,omitempty"`
+	// Keep says the host kept this code ("Keep the same invite code"),
+	// so it works again every time they share. Friends' TailLAN
+	// remembers such invites for one-click rejoining.
+	Keep bool `json:"k,omitempty"`
 }
 
 // Port is the compact wire form of profile.Port.
@@ -177,6 +181,45 @@ func (inv *Invite) Profile() (*profile.Profile, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// Message is the ready-to-send text a host gives friends: where to get
+// TailLAN, what to do, and the code. download is the link built into
+// this TailLAN ("" in development builds). Friends copy the whole
+// message; TailLAN finds the code in it.
+func Message(game, code, download string) string {
+	lines := []string{"Come play " + game + " with me! It takes a minute:", ""}
+	win, other := downloadLinks(download)
+	switch {
+	case win != "":
+		lines = append(lines,
+			"1. Download TailLAN (free, no account, nothing to install):",
+			"   Windows: "+win,
+			"   Mac or Linux: "+other)
+	case download != "":
+		lines = append(lines, "1. Download TailLAN (free, no account, nothing to install): "+download)
+	default:
+		lines = append(lines, "1. Get TailLAN (free, no account, nothing to install).")
+	}
+	return strings.Join(append(lines,
+		"2. Copy this whole message.",
+		"3. Open TailLAN and click Join game.",
+		"",
+		code,
+		"",
+		"(Keep this private: anyone with the code can join.)",
+	), "\n")
+}
+
+// downloadLinks turns a GitHub "releases/latest" page into the links a
+// friend can use without choosing among a release's files: the Windows
+// app itself, and the README's download section for everything else.
+func downloadLinks(download string) (windows, other string) {
+	repo, ok := strings.CutSuffix(strings.TrimRight(download, "/"), "/releases/latest")
+	if !ok || !strings.HasPrefix(repo, "https://github.com/") {
+		return "", ""
+	}
+	return repo + "/releases/latest/download/taillan-windows-amd64.exe", repo + "#download"
 }
 
 func clip(s string, n int) string {

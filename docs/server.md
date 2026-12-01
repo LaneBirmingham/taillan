@@ -2,7 +2,9 @@
 
 TailLAN runs fully from the command line: no window, no browser, nothing to click. Use it to share a dedicated game server on a home server, a VPS, a NAS or a Raspberry Pi, over SSH, as a service, in Docker or on Kubernetes. Friends still join with an invite code, and nothing needs a port opened or forwarded.
 
+- [The short version](#the-short-version)
 - [Quick start over SSH](#quick-start-over-ssh)
+- [What your friends do](#what-your-friends-do)
 - [Managing a running game](#managing-a-running-game)
 - [Settings and environment variables](#settings-and-environment-variables)
 - [Choosing a setup](#choosing-a-setup)
@@ -28,26 +30,53 @@ TailLAN runs fully from the command line: no window, no browser, nothing to clic
  └───────────────────────────────────┘
 ```
 
+## The short version
+
+Pick the line that matches where your game server runs. Each one ends with an invite code to send your friends.
+
+| Your game server runs... | Do this |
+|--------------------------|---------|
+| on a Linux box you SSH into | `curl -fsSL https://raw.githubusercontent.com/LaneBirmingham/taillan/main/install.sh \| sh`, then `taillan host valheim --keep` |
+| ...and should share at every boot | `taillan service install valheim` ([systemd](#systemd)) |
+| in Docker Compose | Add the short [`taillan` service](#docker) to your Compose file, then `docker compose logs taillan` |
+| in Kubernetes | Add the [sidecar container](#kubernetes), then `kubectl exec ... -- taillan invite` |
+| on another machine on your LAN | Any of the above, with `--target <its IP>` (`TAILLAN_TARGET`) |
+
+Not sure of the game's id? `taillan games` lists them, and plain `taillan host` offers the game servers it finds running on the machine.
+
 ## Quick start over SSH
 
 ```sh
 ssh my-server
-# On an ARM server (64-bit Raspberry Pi OS, ARM VPS), use taillan-linux-arm64.
-curl -fL --create-dirs -o ~/.local/bin/taillan \
-  https://github.com/LaneBirmingham/taillan/releases/latest/download/taillan-linux-amd64
-chmod +x ~/.local/bin/taillan
-export PATH="$HOME/.local/bin:$PATH"   # if "taillan" isn't found; add it to ~/.profile to keep it
-taillan name "Lane's server"           # the name friends see
+curl -fsSL https://raw.githubusercontent.com/LaneBirmingham/taillan/main/install.sh | sh
 taillan host valheim --keep
 ```
 
-There are builds for 64-bit Linux on x86 (amd64) and ARM (arm64). 32-bit systems aren't supported.
+The installer picks the build for the machine (64-bit Linux or macOS, on x86 or ARM; 32-bit systems aren't supported), checks it against the release's checksums and puts it in `~/.local/bin`, with no root. If `taillan` isn't found afterwards, it tells you the line that adds that folder to your `PATH`. To do it by hand instead, download `taillan-linux-amd64` (or `-arm64`) from the [latest release](https://github.com/LaneBirmingham/taillan/releases/latest) and `chmod +x` it.
 
-Start the game's dedicated server first (or after: TailLAN shows whether it's running). `taillan host` prints the invite code; send it to your friends privately. `--keep` gives you the same code every time, so a regular group only needs it once.
+Start the game's dedicated server first (or after: TailLAN shows whether it's running). `taillan host` prints the invite code; send it to your friends privately. `--keep` gives you the same code every time, so a regular group only needs it once. Friends see your login name as the host; `taillan name "Lane's server"` changes it.
 
-Closing the SSH session stops sharing, and friends are told the game ended. To keep it running after you log out, run it in `tmux` or `screen`, or as a [service](#systemd). `nohup taillan host valheim --keep &` also works.
+With no game given, `taillan host` looks at what's listening on the machine and offers the game servers it recognises:
+
+```
+$ taillan host --keep
+Found a game server running here: Valheim (2456-2457/udp)
+Share it? [Y/n]
+```
+
+Closing the SSH session stops sharing, and friends are told the game ended. To keep it running after you log out, and start it at boot, make it a [service](#systemd) with one command: `taillan service install valheim`. `tmux`, `screen` or `nohup taillan host valheim --keep &` work too.
 
 TailLAN needs no root, no ports opened and no firewall changes: it only makes outbound connections. Run `taillan doctor` to check the server's network.
+
+## What your friends do
+
+Send them the message from `taillan invite --message` (the app's **Copy invite message** button makes the same one). It says where to get TailLAN, and has the code:
+
+1. They download TailLAN: one file on Windows, one pasted line on a Mac or Linux. No account, nothing to install.
+2. They copy your message and open TailLAN. It finds the invite on their clipboard, and they click **Join game**.
+3. In the game, they connect to the address TailLAN shows.
+
+With a kept code (`--keep`, a service, or the container image), their TailLAN remembers your game: from then on they open it and click **Join** under *Play again*. If your server is off at the time, their TailLAN waits and connects when it comes back.
 
 ## Managing a running game
 
@@ -64,6 +93,7 @@ From any terminal on the same machine, as the same user (another SSH session, `d
 | `taillan stop` | Stop sharing (or leave a game you joined). `--all` stops everything. |
 | `taillan name [new name]` | Show or change the name friends see. |
 | `taillan retire <game>` | Retire a kept invite code: next time you share that game, it gets a new one. |
+| `taillan service install <game>` | Share a game at every boot ([systemd](#systemd)). `remove` undoes it, `list` shows them. |
 
 These work the same whether the game was started with `taillan host`, from the app's window, as a service or in a container. If several games are running, say which with `--game <id>` (or the process ID): `taillan kick sam --game valheim`.
 
@@ -89,7 +119,7 @@ Every flag of `host`, `join` and `ui` can also be set with an environment variab
 | `TAILLAN_GAME` | *(argument)* | The game id, or ports like `7777/udp`. |
 | `TAILLAN_TARGET` | `--target` | Where the game server runs: `127.0.0.1` (default), another device's IP, or a host name such as a container's service name (looked up each time a friend connects). |
 | `TAILLAN_PORT` | `--port` | Where the server listens, if not on the game's usual port. One port, or one per port group: `7777,8888`. |
-| `TAILLAN_KEEP` | `--keep` | `1`/`true`/`yes`: the same invite code every time. The key is saved in `$TAILLAN_HOME/keys`. |
+| `TAILLAN_KEEP` | `--keep` | `1`/`true`/`yes`: the same invite code every time. The key is saved in `$TAILLAN_HOME/keys`. The container image sets it; `0` turns it off. |
 | `TAILLAN_DISPLAY_NAME` | `--display-name` | The name friends see, for this run. `taillan name` saves one for good. |
 | `TAILLAN_INVITE_FILE` | `--invite-file` | Also write the invite code to this file (only you can read it). Removed when sharing stops. |
 | `TAILLAN_PRINT_INVITE` | `--print-invite` | `false` keeps the invite code out of the output, and so out of logs. |
@@ -105,6 +135,8 @@ TailLAN keeps a little state in its config folder (`~/.config/taillan` on Linux,
 |-|-|
 | `settings.json` | Your name, and this machine's identity for joining. |
 | `keys/` | Kept invite keys (`--keep`). Secret: anyone with one can pose as your game. |
+| `recent.json` | Games this machine joined with a kept invite, for joining again. Secret: it holds their invite codes. |
+| `<game>.env` | A [service](#systemd)'s settings, if it has any. |
 | `games/` | Your own game files (`taillan game dir`). Add games there to share them by name. |
 | `run/` | How `taillan status` and friends reach running sessions. Removed on exit. |
 
@@ -120,7 +152,7 @@ If a game you want isn't built in, either share it by ports or drop a [game file
 | [Docker sidecar](#sidecar-sharing-the-network) | You want the server check, or the server binds 127.0.0.1. | default | ✓ |
 | [Docker host networking](#host-networking) | Servers already run on the host or publish their ports. | default | ✓ |
 | [Kubernetes](#kubernetes) | A pod runs the server; TailLAN goes next to it. | default | ✓ |
-| [systemd](#systemd) | A plain server, started at boot. | either | ✓ |
+| [systemd](#systemd) | A plain server, started at boot: `taillan service install <game>`. | either | ✓ |
 
 *Server check* means `taillan status` can tell whether the game server is listening. It looks at the local machine's sockets, so it can't see servers on other machines or in other containers' networks; sharing still works there.
 
@@ -138,7 +170,22 @@ Friends reach only the game's ports on that one address. Give the game server a 
 
 The image is `ghcr.io/lanebirmingham/taillan` (tags: `latest` and each release, `linux/amd64` and `linux/arm64`). It's built from the [`Dockerfile`](../Dockerfile) in this repository: `docker build -t taillan .` builds it yourself.
 
-- Its entrypoint is `taillan` and its default command `host`: pass a command and its flags (`docker run ... ghcr.io/lanebirmingham/taillan host valheim --keep`), or set `TAILLAN_GAME=valheim` (and other `TAILLAN_*` variables) and pass nothing.
+In most Compose files this is all it takes: add the service next to your game server, and a `taillan:` line under `volumes:`.
+
+```yaml
+  taillan:
+    image: ghcr.io/lanebirmingham/taillan:latest
+    environment:
+      TAILLAN_GAME: valheim            # "taillan games" lists them; or ports like "7777/udp"
+      TAILLAN_TARGET: valheim          # your game server's service name
+    volumes: [taillan:/data]           # keeps the invite code the same
+    restart: unless-stopped
+```
+
+Then `docker compose up -d`, and `docker compose logs taillan` shows the invite code (`docker compose exec taillan taillan invite --message` prints a message to send friends). The game server needs no `ports:` for them. The rest of this section is the detail, and the other ways to wire it up.
+
+- Its entrypoint is `taillan` and its default command `host`: set `TAILLAN_GAME=valheim` (and other `TAILLAN_*` variables) and pass nothing, or pass a command and its flags (`docker run ... ghcr.io/lanebirmingham/taillan host valheim`).
+- It keeps the same invite code by default (`TAILLAN_KEEP=1` is set in the image), so friends only need it once. `TAILLAN_KEEP=0` gives a new code at every start.
 - State lives in `/data`. Mount a volume there, or the invite code changes every time the container is recreated.
 - It runs as a non-root user (65532) with no shell. A bind-mounted `/data` must be writable by that user: `sudo chown 65532:65532 ./taillan-data`, or set `user:` to your own IDs.
 - It has a health check (`taillan status --quiet`): healthy while sharing.
@@ -160,8 +207,9 @@ services:
 
   taillan:
     image: ghcr.io/lanebirmingham/taillan:latest
-    command: ["host", "minecraft-java", "--target", "minecraft", "--keep"]
     environment:
+      TAILLAN_GAME: minecraft-java
+      TAILLAN_TARGET: minecraft
       TAILLAN_DISPLAY_NAME: "Lane's server"
     volumes: [taillan:/data]
     restart: unless-stopped
@@ -171,7 +219,7 @@ volumes:
   taillan:
 ```
 
-Full file: [`examples/compose-network.yml`](../examples/compose-network.yml). Get the code with `docker compose exec taillan taillan invite`. The game server needs no `ports:` for friends; keep them only if LAN players connect directly.
+Full file: [`examples/compose-network.yml`](../examples/compose-network.yml). Get the code from `docker compose logs taillan`, or with `docker compose exec taillan taillan invite`. The game server needs no `ports:` for friends; keep them only if LAN players connect directly.
 
 ### Sidecar sharing the network
 
@@ -181,7 +229,8 @@ The game server runs inside TailLAN's network namespace (`network_mode: "service
 services:
   taillan:
     image: ghcr.io/lanebirmingham/taillan:latest
-    command: ["host", "valheim", "--keep"]
+    environment:
+      TAILLAN_GAME: valheim
     volumes: [taillan:/data]
     restart: unless-stopped
 
@@ -210,7 +259,8 @@ services:
   taillan:
     image: ghcr.io/lanebirmingham/taillan:latest
     network_mode: host
-    command: ["host", "terraria", "--keep"]
+    environment:
+      TAILLAN_GAME: terraria
     volumes: [taillan:/data]
     restart: unless-stopped
 volumes:
@@ -223,7 +273,7 @@ volumes:
 docker run -d --name taillan --restart unless-stopped \
   -v taillan:/data -e TAILLAN_DISPLAY_NAME="Lane's server" \
   --add-host host.docker.internal:host-gateway \
-  ghcr.io/lanebirmingham/taillan host factorio --target host.docker.internal --keep
+  ghcr.io/lanebirmingham/taillan host factorio --target host.docker.internal
 docker exec taillan taillan invite
 ```
 
@@ -240,7 +290,9 @@ Containers in a pod share one network, so TailLAN is a natural sidecar: it reach
           env: [{ name: EULA, value: "TRUE" }]
         - name: taillan
           image: ghcr.io/lanebirmingham/taillan:latest
-          args: ["host", "minecraft-java", "--keep", "--print-invite=false"]
+          env:
+            - { name: TAILLAN_GAME, value: "minecraft-java" }
+            - { name: TAILLAN_PRINT_INVITE, value: "false" }   # keep the code out of the pod's log
           volumeMounts: [{ name: taillan, mountPath: /data }]
 ```
 
@@ -255,7 +307,28 @@ Run one replica with the `Recreate` strategy: two pods with the same kept invite
 
 ## systemd
 
-A user service needs no root, starts at boot, and restarts if it stops unexpectedly. [`examples/systemd/taillan@.service`](../examples/systemd/taillan@.service) runs one instance per game:
+A user service needs no root, starts at boot, and restarts if it stops unexpectedly. One command sets it up, starts sharing and prints the invite code:
+
+```sh
+taillan service install valheim
+```
+
+It takes the flags of `taillan host`, and always keeps the same invite code:
+
+```sh
+taillan service install minecraft-java --target 192.168.1.20 --display-name "Lane's server"
+taillan service list                  # the games set up this way
+taillan service remove valheim        # stop, and don't start again
+journalctl --user -u taillan@valheim -f
+```
+
+Run `install` again to change a game's flags. `taillan status`, `invite`, `lock` and `kick` work on it like on any session. If it says one more step is needed, that's `sudo loginctl enable-linger <you>`, which lets your services run while you're logged out; most systems allow it without `sudo`, and TailLAN does it for you.
+
+A service shares a saved game, by its id. For a game that isn't built in, save its ports as one first (`taillan game new`).
+
+### By hand
+
+`taillan service install` writes a unit like [`examples/systemd/taillan@.service`](../examples/systemd/taillan@.service), one instance per game, and does this for you:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -263,9 +336,6 @@ cp taillan@.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now taillan@valheim
 loginctl enable-linger "$USER"        # keep it running when you're logged out
-
-taillan status
-journalctl --user -u taillan@valheim -f
 ```
 
 Per-game settings go in `~/.config/taillan/<game>.env` (`TAILLAN_TARGET=...`, `TAILLAN_PORT=...`), which the unit reads.
@@ -286,7 +356,8 @@ TailLAN waits for the network by itself (it retries until the relays answer), so
 Run one `taillan host` per game, each its own process or service. On one machine they share one config folder: each game keeps its own invite key, and the commands above ask which game you mean when there's more than one:
 
 ```sh
-systemctl --user enable --now taillan@valheim taillan@minecraft-java
+taillan service install valheim
+taillan service install minecraft-java
 taillan status
 taillan invite --game minecraft-java
 taillan stop --all
@@ -338,7 +409,9 @@ The app only ever listens on `127.0.0.1` and needs the secret in that link, so a
 | `Couldn't reach a relay server` | The server has no internet yet, or blocks outbound traffic. TailLAN keeps retrying. It needs outbound HTTPS (TCP 443) to reach the relays, and outbound UDP for fast direct connections. `taillan doctor` checks both. |
 | Status says `server NOT running` | The game server isn't listening on that port yet, or listens on another one: start it, or pass `--port`. In a container, check it's in the same network namespace (sidecar) or use `--target`. |
 | Status says `can't tell if the server is running` | Normal with `--target` pointing elsewhere. If friends can't connect, the log says what happened (`nothing answered on port ...`). |
-| The invite code changed after a restart | Use `--keep`, and keep `TAILLAN_HOME` (`/data` in containers) on a persistent volume. The code also changes if the relay it used is retired; the log says so. |
+| The invite code changed after a restart | Use `--keep` (services and the container image do), and keep `TAILLAN_HOME` (`/data` in containers) on a persistent volume. The code also changes if the relay it used is retired; the log says so. |
+| `couldn't reach your systemd user session` | `taillan service` talks to your own systemd session, which `su` and `sudo -u` don't start. Log in as that user directly (SSH), or write a [system unit](#by-hand). |
+| A friend's TailLAN says the host *isn't sharing right now* | Your TailLAN isn't running, or is still starting: `taillan status` on the server. Their TailLAN connects by itself once it's up. |
 | `permission denied` under `/data` | A bind mount not writable by user 65532: `chown 65532:65532` it, or run the container as your own user. |
 | `TailLAN isn't running` from `taillan status` | Run it as the same user, with the same `TAILLAN_HOME`, as the session (`docker exec`, `sudo -u`). |
 | Friends connect but are always *Relayed* | Both sides are behind strict NATs, or a firewall blocks UDP. It works, with more lag. `taillan doctor` shows the NAT type and whether UDP works. |

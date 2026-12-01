@@ -2,7 +2,8 @@
 # Friends join with the invite code: no ports to open or forward.
 #
 #   docker compose -f compose-network.yml up -d
-#   docker compose -f compose-network.yml exec taillan taillan invite
+#   docker compose -f compose-network.yml logs taillan                     # shows the invite code
+#   docker compose -f compose-network.yml exec taillan taillan invite --message   # a message to send friends
 #
 # Other setups (a sidecar, host networking, Kubernetes, systemd):
 # docs/server.md.
@@ -15,16 +16,16 @@ services:
       - minecraft:/data
     restart: unless-stopped
 
+  # These lines are all TailLAN needs: add them to your own Compose
+  # file, next to your game server.
   taillan:
     image: ghcr.io/lanebirmingham/taillan:latest
-    # Share Minecraft, sending friends to the "minecraft" service.
-    # --keep gives the same invite code after every restart (its key
-    # lives in the taillan volume).
-    command: ["host", "minecraft-java", "--target", "minecraft", "--keep"]
     environment:
-      TAILLAN_DISPLAY_NAME: "Lane's server"
+      TAILLAN_GAME: minecraft-java          # "taillan games" lists them; or ports like "7777/udp"
+      TAILLAN_TARGET: minecraft             # the game server's service name
+      TAILLAN_DISPLAY_NAME: "Lane's server" # the name friends see
     volumes:
-      - taillan:/data
+      - taillan:/data                       # keeps the invite code the same after restarts
     restart: unless-stopped
 
 volumes:

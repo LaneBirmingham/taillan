@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -121,5 +123,46 @@ func TestUserOverrides(t *testing.T) {
 	}
 	if err := s.Delete("factorio"); err == nil {
 		t.Error("deleted a built-in")
+	}
+}
+
+func TestRunning(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := s.All()
+	ids := func(open ...string) []string {
+		has := func(proto string, port uint16) bool {
+			return slices.Contains(open, strconv.Itoa(int(port))+"/"+proto)
+		}
+		var out []string
+		for _, p := range Running(all, has) {
+			out = append(out, p.ID)
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		open []string
+		want []string
+	}{
+		{"nothing running", nil, nil},
+		{"unrelated ports", []string{"22/tcp", "443/tcp"}, nil},
+		{"valheim", []string{"2456/udp", "2457/udp", "22/tcp"}, []string{"valheim"}},
+		// 7777 belongs to several games: the one whose other ports are
+		// open too is the one running.
+		{"terraria alone", []string{"7777/tcp"}, []string{"terraria"}},
+		{"satisfactory", []string{"7777/tcp", "7777/udp", "8888/tcp"}, []string{"satisfactory"}},
+		{"two servers", []string{"2456/udp", "2457/udp", "34197/udp"}, []string{"factorio", "valheim"}},
+		// A second port that isn't open (RCON turned off) still counts.
+		{"rust without rcon", []string{"28015/udp"}, []string{"rust"}},
+	}
+	for _, c := range cases {
+		got := ids(c.open...)
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: Running = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

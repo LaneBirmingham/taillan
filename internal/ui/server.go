@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LaneBirmingham/taillan/internal/clip"
 	"github.com/LaneBirmingham/taillan/internal/config"
 	"github.com/LaneBirmingham/taillan/internal/doctor"
 	"github.com/LaneBirmingham/taillan/internal/helpers"
@@ -240,6 +241,10 @@ func (a *App) Handler() http.Handler {
 	api("POST /api/invite/inspect", a.inspect)
 	api("POST /api/join", a.startJoin)
 	api("POST /api/join/stop", a.stopJoin)
+	api("GET /api/recent", func(*http.Request) (any, error) { return a.recent(), nil })
+	api("POST /api/recent/forget", a.forgetRecent)
+	api("GET /api/clipboard", a.clipboard)
+	api("GET /api/games/running", func(r *http.Request) (any, error) { return a.RunningGames(r.Context()) })
 	api("GET /api/detect", a.detect)
 	api("GET /api/doctor", func(r *http.Request) (any, error) { return doctor.Run(r.Context()), nil })
 	api("POST /api/settings", a.saveSettings)
@@ -295,13 +300,16 @@ func decode(r *http.Request, v any) error {
 
 // State is everything the UI renders.
 type State struct {
-	Version  string   `json:"version"`
-	Download string   `json:"downloadURL,omitempty"`
-	Name     string   `json:"name"`
-	Verbose  bool     `json:"verbose"`
-	Session  any      `json:"session"`
-	GamesDir string   `json:"gamesDir"`
-	Problems []string `json:"problems,omitempty"`
+	Version  string `json:"version"`
+	Download string `json:"downloadURL,omitempty"`
+	Name     string `json:"name"`
+	Verbose  bool   `json:"verbose"`
+	Session  any    `json:"session"`
+	// InviteMessage is the ready-to-send text for friends, while
+	// hosting: the same from the app's button and "taillan invite".
+	InviteMessage string   `json:"inviteMessage,omitempty"`
+	GamesDir      string   `json:"gamesDir"`
+	Problems      []string `json:"problems,omitempty"`
 }
 
 func (a *App) state() *State {
@@ -311,7 +319,9 @@ func (a *App) state() *State {
 	a.mu.Unlock()
 	switch {
 	case h != nil:
-		s.Session = h.Status()
+		st := h.Status()
+		s.Session = st
+		s.InviteMessage = invite.Message(st.Game.Name, st.Invite, DownloadURL)
 	case j != nil:
 		st := j.Status()
 		if j.Ended() {
@@ -707,6 +717,9 @@ func (a *App) StartJoining(cfg session.JoinConfig) (*session.Join, error) {
 		return nil, err
 	}
 	cfg.Log = a.Log
+	if cfg.OnConnected == nil {
+		cfg.OnConnected = func() { a.remember(cfg.Invite, cfg.Profile) }
+	}
 	j, err := session.StartJoin(cfg)
 	if err != nil {
 		a.finishStart(nil)
@@ -730,6 +743,105 @@ func (a *App) stopJoin(*http.Request) (any, error) {
 		j.Stop()
 	}
 	return nil, nil
+}
+
+// remember saves a kept invite once it has worked, so this player can
+// join the same game next time without finding the code. Invites that
+// stop working when the host stops aren't worth keeping.
+func (a *App) remember(inv *invite.Invite, p *profile.Profile) {
+	if inv == nil || !inv.Keep {
+		return
+	}
+	code, err := inv.Encode()
+	if err != nil {
+		return
+	}
+	r := config.Recent{Code: code, Addr: inv.Addr, HostName: inv.HostName, GameID: p.ID, GameName: p.Name, Last: time.Now()}
+	if err := config.AddRecent(r); err != nil {
+		a.Log.Logf("Couldn't remember this game for next time: %v", err)
+	}
+}
+
+// RecentGame is a remembered game, for the "Play again" list.
+type RecentGame struct {
+	Code     string    `json:"code"`
+	Addr     string    `json:"addr"`
+	HostName string    `json:"hostName"`
+	GameName string    `json:"gameName"`
+	Last     time.Time `json:"last"`
+}
+
+func (a *App) recent() []RecentGame {
+	out := []RecentGame{}
+	for _, r := range config.LoadRecent() {
+		out = append(out, RecentGame{Code: r.Code, Addr: r.Addr, HostName: r.HostName, GameName: r.GameName, Last: r.Last})
+	}
+	return out
+}
+
+func (a *App) forgetRecent(r *http.Request) (any, error) {
+	var req struct{ Addr string }
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return nil, config.ForgetRecent(req.Addr)
+}
+
+// clipboard returns the invite code on this computer's clipboard, if
+// a friend's invite was just copied, so the window can offer to join
+// without pasting. Only a valid invite code ever leaves here, never
+// anything else that was copied.
+func (a *App) clipboard(r *http.Request) (any, error) {
+	out := map[string]string{}
+	if a.Headless {
+		return out, nil
+	}
+	if code, ok := clip.Invite(r.Context()); ok {
+		out["code"] = code
+	}
+	return out, nil
+}
+
+// RunningGame is a known game whose server is listening on this
+// machine right now.
+type RunningGame struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Ports   string `json:"ports"`
+	Process string `json:"process,omitempty"`
+}
+
+// RunningGames finds the games whose servers are already running here,
+// best guess first, so hosting can start from them.
+func (a *App) RunningGames(ctx context.Context) ([]RunningGame, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	socks, err := portscan.Listening(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't list ports: %v", err)
+	}
+	// A TailLAN that joined a game listens on that game's ports too.
+	owner := func(proto string, port uint16) (string, bool) {
+		for _, s := range portscan.Find(socks, proto, port) {
+			if !s.Self && !strings.HasPrefix(strings.ToLower(s.Process), "taillan") {
+				return s.Process, true
+			}
+		}
+		return "", false
+	}
+	has := func(proto string, port uint16) bool { _, ok := owner(proto, port); return ok }
+	out := []RunningGame{}
+	for _, p := range profile.Running(a.Store.All(), has) {
+		g := RunningGame{ID: p.ID, Name: p.Name, Ports: p.PortSummary()}
+		for _, proto := range []string{"tcp", "udp"} {
+			if name, ok := owner(proto, p.Ports[0].Port); ok && name != "" {
+				g.Process = name
+				break
+			}
+		}
+		out = append(out, g)
+	}
+	return out, nil
 }
 
 func (a *App) detect(r *http.Request) (any, error) {

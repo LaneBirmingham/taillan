@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LaneBirmingham/taillan/internal/clip"
 	"github.com/LaneBirmingham/taillan/internal/config"
 	"github.com/LaneBirmingham/taillan/internal/invite"
 	"github.com/LaneBirmingham/taillan/internal/profile"
@@ -192,5 +194,117 @@ func TestHeadless(t *testing.T) {
 	ln.Close()
 	if !strings.HasPrefix(a.URL, "http://127.0.0.1:") {
 		t.Errorf("URL = %q", a.URL)
+	}
+}
+
+// apiCall calls the app's API as its own window would, and decodes the
+// JSON answer into out.
+func apiCall(t *testing.T, a *App, srv *httptest.Server, method, path string, body, out any) int {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = strings.NewReader(string(b))
+	}
+	req, _ := http.NewRequest(method, srv.URL+path, rd)
+	req.AddCookie(&http.Cookie{Name: "taillan", Value: a.Token})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+	}
+	return resp.StatusCode
+}
+
+// TestClipboardInvite checks that the window is only ever told about a
+// valid invite on the clipboard, never anything else that was copied,
+// and that it takes the session cookie to ask.
+func TestClipboardInvite(t *testing.T) {
+	a, srv := newTestApp(t)
+	code, err := invite.New("tc-test", "Sam", a.Store.Get("valheim")).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := clip.Read
+	defer func() { clip.Read = old }()
+	copied := ""
+	clip.Read = func(context.Context) (string, error) { return copied, nil }
+
+	resp, err := http.Get(srv.URL + "/api/clipboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("clipboard without the cookie: %d", resp.StatusCode)
+	}
+	for text, want := range map[string]string{
+		"a password someone copied":           "",
+		"Come play!\n" + code + "\n(private)": code,
+		"TL1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": "",
+	} {
+		copied = text
+		var got map[string]string
+		if status := apiCall(t, a, srv, "GET", "/api/clipboard", nil, &got); status != 200 {
+			t.Fatalf("clipboard: status %d", status)
+		}
+		if got["code"] != want || len(got) > 1 {
+			t.Errorf("clipboard %q: answered %v, want code %q only", text, got, want)
+		}
+	}
+	// A terminal session has no window to offer an invite in.
+	copied, a.Headless = code, true
+	var got map[string]string
+	apiCall(t, a, srv, "GET", "/api/clipboard", nil, &got)
+	if len(got) != 0 {
+		t.Errorf("headless clipboard answered %v", got)
+	}
+}
+
+// TestRememberKeptInvites checks that only invites that keep working
+// are remembered for "Play again", and that they can be forgotten.
+func TestRememberKeptInvites(t *testing.T) {
+	a, srv := newTestApp(t)
+	p := a.Store.Get("valheim")
+	once := invite.New("tc-once", "Sam", p)
+	a.remember(once, p)
+	var list []RecentGame
+	apiCall(t, a, srv, "GET", "/api/recent", nil, &list)
+	if len(list) != 0 {
+		t.Fatalf("a one-session invite was remembered: %+v", list)
+	}
+	kept := invite.New("tc-kept", "Sam", p)
+	kept.Keep = true
+	a.remember(kept, p)
+	apiCall(t, a, srv, "GET", "/api/recent", nil, &list)
+	if len(list) != 1 || list[0].Addr != "tc-kept" || list[0].HostName != "Sam" || list[0].GameName != "Valheim" {
+		t.Fatalf("recent = %+v", list)
+	}
+	// The remembered code is the invite itself.
+	if inv, err := invite.Decode(list[0].Code); err != nil || inv.Addr != "tc-kept" || !inv.Keep {
+		t.Errorf("remembered code decodes to %+v, %v", inv, err)
+	}
+	if status := apiCall(t, a, srv, "POST", "/api/recent/forget", map[string]string{"addr": "tc-kept"}, nil); status != 200 {
+		t.Errorf("forget: status %d", status)
+	}
+	apiCall(t, a, srv, "GET", "/api/recent", nil, &list)
+	if len(list) != 0 {
+		t.Errorf("after forgetting: %+v", list)
+	}
+}
+
+// TestInviteMessageInState checks the message for friends is only in
+// the state while a game is shared.
+func TestInviteMessageInState(t *testing.T) {
+	a, srv := newTestApp(t)
+	var st State
+	apiCall(t, a, srv, "GET", "/api/state", nil, &st)
+	if st.InviteMessage != "" {
+		t.Errorf("idle state has an invite message: %q", st.InviteMessage)
 	}
 }
