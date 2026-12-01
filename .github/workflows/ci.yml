@@ -36,6 +36,41 @@ jobs:
         if: runner.os == 'Linux'
         run: make release GO=go
 
+  # install.sh, as a friend or a server admin runs it: it installs the
+  # latest release, not this commit, so this checks the script itself.
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh
+      - name: Install and run
+        env:
+          TAILLAN_INSTALL_DIR: ${{ runner.temp }}/bin
+          TAILLAN_HOME: ${{ runner.temp }}/taillan
+          TAILLAN_NO_OPEN: "1"
+        run: |
+          set -euo pipefail
+          sh install.sh
+          "$TAILLAN_INSTALL_DIR/taillan" version
+          # Anything after the script's name runs as a taillan command.
+          out=$(sh install.sh games valheim)
+          grep -q 2456 <<<"$out"
+          if [ "$RUNNER_OS" = macOS ]; then
+            test -x "$HOME/Applications/TailLAN.app/Contents/MacOS/TailLAN"
+            plutil -lint "$HOME/Applications/TailLAN.app/Contents/Info.plist"
+          fi
+          # A release that doesn't exist fails, and leaves nothing behind.
+          if TAILLAN_VERSION=v0.0.0-none sh install.sh; then echo "installing a missing release should fail"; exit 1; fi
+          [ -z "$(find "$TAILLAN_INSTALL_DIR" -name '.taillan-install.*')" ]
+
   docker:
     runs-on: ubuntu-latest
     steps:
