@@ -13,7 +13,7 @@
 
 # Build on the build machine's own architecture and cross-compile:
 # TailLAN is pure Go, so no emulation is needed for other platforms.
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 
 # distroless/static: CA certificates (to reach the relays over TLS),
 # a non-root user (65532) and nothing else, not even a shell.
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 LABEL org.opencontainers.image.title="TailLAN" \
       org.opencontainers.image.description="Share a game server with friends over an encrypted tunnel: no port forwarding, no accounts" \
       org.opencontainers.image.source="https://github.com/LaneBirmingham/taillan" \
